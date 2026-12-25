@@ -8,11 +8,21 @@ Use macOS 15.2 or later and Apple developer tools with Swift and a compatible ma
 
     bash build.sh
 
-The build uses local Apple tools, writes compiler caches under .build, and creates or replaces an ad hoc signed Reply Reader Cat.app in this folder. It does not launch the app or run tests. Open that app in Finder when ready. Start requests Screen Recording if needed. Each user controls their own authorization. Rebuilding may require fresh approval.
+The build uses local Apple tools, writes compiler caches under .build, and creates or replaces an ad hoc signed Reply Reader Cat.app in this folder. It does not launch the app or run tests. Keep the app in a stable folder. Rebuilding can require fresh Screen Recording approval.
+
+## First launch and recovery
+
+**Opening the app starts Cat pair monitoring automatically once macOS allows screen capture.** It examines the whole display containing the reader window, falling back to the primary display. Keep sensitive content off that screen before opening the app. Nothing is added to login items.
+
+1. Open Reply Reader Cat.app in Finder. If macOS prompts, decide whether to allow Screen Recording. Without access the app waits without capturing. It checks permission about once per second without repeating the prompt.
+2. If access is missing, check **System Settings → Privacy & Security → Screen & System Audio Recording** for this copy of Reply Reader Cat. Follow any macOS request to quit and reopen. If you prefer not to grant access, click **Stop** to cancel waiting.
+3. Wait for **Watching for marked replies** before showing a new cat-marked line. The initial stable view is silent. There is no startup announcement. If speech stays silent, check the selected display, hide competing cat pairs and make sure the reply is new. Click **Stop** and **Preview** to check the AVFoundation voice separately.
+4. **Stop** cancels a pending start or active monitoring. A later permission grant, refocus or view reappearance cannot restart it during that launch. Click **Start** to resume. Quitting and launching the app again starts a new automatic attempt.
+5. To change displays or voices, stop first, choose the desired option and click **Start**. If a display is missing or the layout changes, reconnect it, check the selection and click **Start**. If no supported English voice is available, choose an available speech option before retrying. Region mode always requires manual selection and Start.
 
 ## Format
 
-Use **Cat pair**, choose one display and keep the area clear of other cats and sensitive material. Leave only one short, fully visible line on a plain contrasting background, with a normal space on either side of the words and clear margins outside both cats. Use the Apple color rendering of U+1F431.
+Use **Cat pair** and keep the area clear of other cats and sensitive material. Leave only one short, fully visible line on a plain contrasting background, with a normal space on either side of the words and clear margins outside both cats. Use the Apple color rendering of U+1F431.
 
     🐱 Hello there 🐱
 
@@ -36,6 +46,16 @@ The visual thresholds are uncalibrated. Different emoji fonts, sticker artwork, 
 
 AVFoundation remains the default with a local voice preference saved when you choose a voice. Experimental native system speech is opt-in and marked only. System voice choice depends on AppKit and global settings. The app never changes them. Stop requests cancellation but cannot guarantee an immediate audible cutoff.
 
-## Verification scope
+## Startup checks
+
+From the project root with Swift available, the following runs only the standalone startup policy checks. They use simulated inputs and do not link the reader, access displays, request permission, or play speech.
+
+    mkdir -p .build
+    xcrun swiftc -parse-as-library Sources/Startup.swift Tests/StartupFixtures.swift -o .build/startup-fixtures
+    .build/startup-fixtures
+
+These checks do not exercise macOS permission prompts or the window lifecycle.
+
+## Detection fixtures
 
 Tests/CatFixtures.swift contains synthetic geometry, OCR observation, state, and rendered bitmap cases. They cover partial and competing matches, different rows, lookalikes, unmarked content, ambiguity, confidence, loss, repeat suppression, reset, and light/dark valid examples. The fixture source is included for review. No tests were run during packaging. Detection accuracy and the packaged build instructions are unverified.

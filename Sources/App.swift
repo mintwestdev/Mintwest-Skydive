@@ -8,6 +8,7 @@ struct ReplyReaderCatApp: App {
     var body: some Scene {
         Window("Reply Reader Cat", id: "reader") {
             Controls(model: monitor)
+                .onAppear { monitor.appear() }
                 .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in
                     monitor.refreshVoices()
                 }
@@ -36,7 +37,7 @@ struct Controls: View {
             }
             Toggle("Experimental system speech · marked replies only", isOn: Binding(
                 get: { model.native }, set: model.chooseNative
-            )).disabled(model.running || !model.marked)
+            )).disabled(model.busy || !model.marked)
             if model.native {
                 Text("Uses the Mac’s system speech path. Voice may differ from Siri. Stop requests cancellation, but audio may continue. No native preview.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -47,11 +48,11 @@ struct Controls: View {
                             if model.voices.isEmpty { Text("No English voice").tag("") }
                             ForEach(model.voices) { voice in Text(voice.label).tag(voice.id) }
                         }
-                        .disabled(model.running || model.voices.isEmpty)
+                        .disabled(model.busy || model.voices.isEmpty)
                         Button(model.previewing ? "Stop Preview" : "Preview") {
                             model.togglePreview()
                         }
-                        .disabled(model.running || (model.voices.isEmpty && !model.previewing))
+                        .disabled(model.busy || (model.voices.isEmpty && !model.previewing))
                     }
                     if let note = model.voiceNote {
                         Text(note).font(.caption).foregroundStyle(.secondary)
@@ -62,15 +63,15 @@ struct Controls: View {
             Picker("Input", selection: $model.marked) {
                 Text("Cat pair").tag(true)
                 Text("Region • all text").tag(false)
-            }.pickerStyle(.segmented).disabled(model.running || model.native)
+            }.pickerStyle(.segmented).disabled(model.busy || model.native)
             if model.marked {
                 Picker("Search display", selection: $model.displayIndex) {
                     Text("Choose one…").tag(-1)
                     ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
                         Text("\(index + 1) · \(screen.localizedName)").tag(index)
                     }
-                }.disabled(model.running)
-                if model.running {
+                }.disabled(model.busy)
+                if model.busy {
                     Text("Checking for a single marked line").font(.headline)
                 } else {
                     Text("🐱 your reply 🐱")
@@ -88,7 +89,7 @@ struct Controls: View {
                             Text("\(Int(r.width)) × \(Int(r.height)) pt at (\(Int(r.minX)), \(Int(r.minY)))").monospacedDigit()
                         } else { Text("No region selected") }
                         Spacer()
-                        Button("Select Region…") { model.choose() }.disabled(model.running)
+                        Button("Select Region…") { model.choose() }.disabled(model.busy)
                     }.padding(8)
                 }
                 Text("Reads any new text here, including other tabs and private notifications. No marker check.")
@@ -99,10 +100,10 @@ struct Controls: View {
                 Circle().fill(model.running ? Color.teal : .secondary).frame(width: 9, height: 9)
                 Text(model.status).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button(model.running ? "Stop" : "Start") {
-                    if model.running { model.stop() } else { model.start() }
+                Button(model.busy ? "Stop" : "Start") {
+                    if model.busy { model.stop() } else { model.start() }
                 }.buttonStyle(.borderedProminent).controlSize(.large)
-                    .disabled(!model.running && (model.target == nil || (!model.native && model.voices.isEmpty)))
+                    .disabled(!model.busy && !model.marked && model.target == nil)
             }
         }.padding(24).frame(width: 450)
     }
@@ -209,6 +210,59 @@ struct Controls: View {
         }
     }
 
+    @Published private var startup = Startup()
+    private var startupTask: Task<Void, Never>?
+    var busy: Bool { running || startup.pending }
+
+    func appear() {
+        startup.appear()
+        if startup.pending && startupTask == nil { awaitAccess() }
+    }
+
+    private func awaitAccess() {
+        stopPreview()
+        refreshVoices()
+        startupTask = Task { [weak self] in
+            while !Task.isCancelled, self?.startup.pending == true {
+                self?.checkStartup()
+                guard self?.startup.pending == true else { return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
+    }
+
+    private func checkStartup() {
+        guard startup.pending, !running else { return }
+        if readerWindow == nil { readerWindow = NSApp.keyWindow ?? NSApp.mainWindow }
+        let screens = NSScreen.screens
+        if displayIndex < 0, let window = readerWindow {
+            let preferred = window.screen.flatMap { screens.firstIndex(of: $0) }
+            displayIndex = Startup.preferredDisplay(count: screens.count, windowIndex: preferred) ?? -1
+        }
+        let step = startup.advance(marked: marked, window: readerWindow != nil || screens.isEmpty,
+                                   selected: displayIndex, count: screens.count,
+                                   voice: native || !voices.isEmpty, authorized: CGPreflightScreenCaptureAccess())
+        switch step {
+        case .idle: break
+        case .waitForWindow:
+            status = "Waiting for the reader window. Bring it to the front."
+        case .noDisplay:
+            displayIndex = -1
+            status = "No usable display. Connect a display, then click Start."
+        case .noVoice:
+            status = "No English voice available. Choose a speech option, then click Start."
+        case .requestAccess:
+            status = "Allow Screen Recording to monitor the selected display."
+            CGRequestScreenCaptureAccess()
+        case .waitForAccess:
+            let note = "Waiting for Screen Recording. Allow Reply Reader Cat in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen if required. Stop cancels waiting."
+            if status != note { status = note }
+        case .start(let index):
+            guard index == displayIndex, marked else { stop(); return }
+            beginReading()
+        }
+    }
+
     @Published var marked = true {
         didSet { status = marked ? "Choose a display and set up the marker." : "Check the region before starting." }
     }
@@ -222,7 +276,7 @@ struct Controls: View {
 
     @Published var region: CGRect?
     @Published var running = false
-    @Published var status = "Set up the marker before starting."
+    @Published var status = "Preparing Cat pair monitoring…"
     private let session = Session()
     private var controls: NSWindow?
     private var overlays: [Shade] = []
@@ -282,10 +336,13 @@ struct Controls: View {
         stop()
         region = nil
         displayIndex = -1
-        status = "Display changed. Select the capture area again."
+        status = "Display changed. Check your selection and click Start."
     }
 
     func stop() {
+        startup.stop()
+        startupTask?.cancel()
+        startupTask = nil
         stopPreview()
         session.stop()
         if running && marked { sessionID = UUID() }
@@ -294,21 +351,34 @@ struct Controls: View {
     }
 
     func start() {
-        guard let region = target, !running, !native || marked else { return }
+        guard !busy else { return }
+        readerWindow = NSApp.keyWindow ?? NSApp.mainWindow
+        if marked {
+            startup.retry()
+            awaitAccess()
+        } else if !native {
+            beginReading()
+        }
+    }
+
+    private func beginReading() {
+        guard let region = target, !running, !native || marked else {
+            status = "No capture area. Select a display or region and click Start."
+            return
+        }
         let token = marked ? sessionID : nil
         stopPreview()
         if !native {
             refreshVoices()
             guard !voices.isEmpty else { return }
         }
-        readerWindow = NSApp.keyWindow
         guard allowed(region, token: token) else {
             status = "Move controls outside the selection or reselect the region."
             return
         }
         guard CGPreflightScreenCaptureAccess() else {
             status = "Screen Recording access required. Allow it in System Settings, then reopen."
-            CGRequestScreenCaptureAccess()
+            if !marked { CGRequestScreenCaptureAccess() }
             return
         }
         running = true
