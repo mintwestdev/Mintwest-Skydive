@@ -2,23 +2,36 @@
 
 Experimental macOS reader for short, visible, cat-marked replies. This source package includes the app and synthetic fixture source. No compiled app, voice preference or screen data is included.
 
-## Build locally
+## Build and install once
 
-Use macOS 15.2 or later and Apple developer tools with Swift and a compatible macOS SDK. From the folder containing this README, run:
+Use macOS 15.2 or newer with Apple developer tools. From this directory run:
 
     bash build.sh
 
-The build uses local Apple tools, writes compiler caches under .build, and creates or replaces an ad hoc signed Reply Reader Cat.app in this folder. It does not launch the app or run tests. Keep the app in a stable folder. Rebuilding can require fresh Screen Recording approval.
+The script prints the compiler, the selected SDK and the verified temporary app path. It neither launches the app nor updates an installation. It compiles into a fresh local directory, packages the plist without copying Finder metadata, signs ad hoc and requires strict signature verification. Only use the final **Verified temporary build** path.
 
-## First launch and recovery
+- **Compiler mismatch.** Build and test scripts probe the same framework imports with the active compiler. They try the developer tools' default SDK before the SDK reported by xcrun. For example, Swift 6.3.3 worked here with macOS 26.5 while xcrun returned 27.0, which required a newer compiler. To select a compatible installed SDK for one run, use `READER_SDK=/absolute/path/to/MacOSX.sdk bash build.sh` and the same prefix for tests. A bad override fails explicitly. Check the printed probe log. No global toolchain change is needed.
+- **Signing failure.** The default build root is ReplyReaderBuilds in the user's temporary directory. If FinderInfo or resource forks interfere, use a fresh, writable, non-synced local directory via `READER_BUILD_ROOT=/absolute/local/path bash build.sh`. Avoid Finder interaction with staging files. Do not open failed bundles, clear quarantine or override Gatekeeper. If macOS blocks a build, stop and verify its origin.
+- **Persistent installation.** Before opening, move the verified app in Finder to one stable, local, user-writable folder such as `~/Applications/Reply Reader Cat/`. Temporary build paths can disappear. Keep the folder writable so the adjacent voice preference can persist. Never overwrite a running copy. For an upgrade, plan the switch separately and preserve the existing preference file. Avoid opening multiple copies with the same name. Ad hoc signatures can change across builds even with the same bundle identifier.
 
-**Opening the app starts Cat pair monitoring automatically once macOS allows screen capture.** It examines the whole display containing the reader window, falling back to the primary display. Keep sensitive content off that screen before opening the app. Nothing is added to login items.
+## Start and hear a reply
 
-1. Open Reply Reader Cat.app in Finder. If macOS prompts, decide whether to allow Screen Recording. Without access the app waits without capturing. It checks permission about once per second without repeating the prompt.
-2. If access is missing, check **System Settings → Privacy & Security → Screen & System Audio Recording** for this copy of Reply Reader Cat. Follow any macOS request to quit and reopen. If you prefer not to grant access, click **Stop** to cancel waiting.
-3. Wait for **Watching for marked replies** before showing a new cat-marked line. The initial stable view is silent. There is no startup announcement. If speech stays silent, check the selected display, hide competing cat pairs and make sure the reply is new. Click **Stop** and **Preview** to check the AVFoundation voice separately.
-4. **Stop** cancels a pending start or active monitoring. A later permission grant, refocus or view reappearance cannot restart it during that launch. Click **Start** to resume. Quitting and launching the app again starts a new automatic attempt.
-5. To change displays or voices, stop first, choose the desired option and click **Start**. If a display is missing or the layout changes, reconnect it, check the selection and click **Start**. If no supported English voice is available, choose an available speech option before retrying. Region mode always requires manual selection and Start.
+**Opening the app starts Cat pair monitoring automatically once screen capture is allowed.** Clear sensitive content from the entire display first. The reader uses its own window's display, falling back to the primary display when the attached window has no matching screen. Automatic display selection follows the window while access is pending and locks when reading starts. To follow a moved window on the next start, choose **Automatic · reader display** while stopped. It adds no login item.
+
+1. Open the installed bundle in Finder. If you consent to whole-display monitoring, respond to macOS's Screen Recording prompt for that app. **Stop** cancels a pending start or monitoring. A later grant or window reappearance cannot restart a stopped session. Use **Start** to resume. A new launch makes a new automatic attempt.
+2. For a voice-only check, click **Stop**, leave experimental system speech off, choose an installed English **Voice**, then click **Preview**. Preview uses AVFoundation and does not need screen capture. If silent, check the selected voice and audio output. The experimental option is for marked replies only and has no preview.
+3. Select **Cat pair** and the desired **Search display** while stopped. Click **Start**. Speech is automatic in this mode. No extra speech switch is required. Region mode always requires manual selection and Start.
+4. Hide this document and any other cat examples. Wait for **Watching for marked replies**. The baseline is silent. Show one new, fully visible marked line and keep it still for confirmation. A successful preview verifies voice output only. A live test must also verify recognition and audible playback of the new reply.
+
+## If startup stalls
+
+- **Connecting to the reader window** means the controls have not attached yet. After ten missing-window checks, the reader stops waiting without capturing. Once its window is visible, click **Start**. If the display arrangement changes, check the selection again.
+- **Waiting for Screen Recording** means the running app's access check returned false. The app polls about once a second and requests access once per attempt. Compare the displayed path with your installed copy. In **System Settings → Privacy & Security → Screen & System Audio Recording**, check the screen recording section, not audio-only access. An enabled older entry may be insufficient. Use **+** to select the exact installed bundle if needed. If reopening is required and duplicates exist, choose **Later**, quit normally and manually open the intended bundle. Stop if a security warning names an unexpected copy.
+- **Last resort for a confirmed stale grant.** If the correct bundle still fails after normal authorization and relaunch, a scoped reset followed by normal reauthorization worked in one rebuild. It clears the Screen Recording decision for **every copy** sharing `local.skydive.replyreader.cat`. Obtain explicit approval first. Quit the affected app, then run the following in Terminal only if that reset is intended.
+
+      tccutil reset ScreenCapture local.skydive.replyreader.cat
+
+  Open only the installed copy and respond to macOS's prompt. The reset cannot grant access. If refused, stop. Never broaden the reset or bypass system protections. No build, test or app code runs this command.
 
 ## Format
 
@@ -46,16 +59,20 @@ The visual thresholds are uncalibrated. Different emoji fonts, sticker artwork, 
 
 AVFoundation remains the default with a local voice preference saved when you choose a voice. Experimental native system speech is opt-in and marked only. System voice choice depends on AppKit and global settings. The app never changes them. Stop requests cancellation but cannot guarantee an immediate audible cutoff.
 
-## Startup checks
+## Reproducible tests
 
-From the project root with Swift available, the following runs only the standalone startup policy checks. They use simulated inputs and do not link the reader, access displays, request permission, or play speech.
+Run from the source directory. These commands use synthetic data. They never launch the reader, request screen access or play speech.
 
-    mkdir -p .build
-    xcrun swiftc -parse-as-library Sources/Startup.swift Tests/StartupFixtures.swift -o .build/startup-fixtures
-    .build/startup-fixtures
+| Command | Coverage |
+| --- | --- |
+| `bash test.sh core` | Startup policy, window timeout and retry, consent and Stop ordering, geometry, synthetic OCR observations, stability, deduplication and light/dark glyph location. Explicitly skips Vision recognition. |
+| `bash test.sh all` (default) | Core plus standalone Vision controls and rendered negative and positive OCR cases. Required failures return a nonzero exit code. |
+| `bash Tests/BuildFixtures.sh` | Rejects a missing SDK override, builds in a path containing spaces with FinderInfo on a disposable input plist, verifies the signature and checks a previous output sentinel. |
 
-These checks do not exercise macOS permission prompts or the window lifecycle.
+Each run gets a fresh temporary directory for caches and outputs. The packaging test removes its own temporary directory on exit to avoid leaving another app with the same identifier. Startup tests simulate attachment and authorization. They cannot exercise SwiftUI window timing, system prompts or live capture.
 
-## Detection fixtures
+### Interpreting Vision failures
 
-Tests/CatFixtures.swift contains synthetic geometry, OCR observation, state, and rendered bitmap cases. They cover partial and competing matches, different rows, lookalikes, unmarked content, ambiguity, confidence, loss, repeat suppression, reset, and light/dark valid examples. The fixture source is included for review. No tests were run during packaging. Detection accuracy and the packaged build instructions are unverified.
+The full suite reports each rendered case, the error domain and code, and two diagnostic allocations for the same 1024 × 320 420f pixel format. The fast recognition control and pixel-buffer probes are diagnostic only. The app still requires accurate recognition.
+
+In a restricted macOS 26.6.2 test environment, ordinary allocation succeeded while IOSurface-backed allocation and fast Vision returned `-6662` (allocation failed). Accurate Vision returned `Foundation._GenericObjCError.nilError` even for plain text without markers. That narrows the investigation but does not establish the cause of accurate OCR failure. Compare `bash test.sh all` in the intended macOS desktop environment using the same SDK. Record the compiler, SDK and diagnostic lines. A passing core suite alone does not establish that OCR or live speech works.

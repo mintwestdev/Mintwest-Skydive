@@ -1,8 +1,10 @@
 import AppKit
+import Vision
+import CoreVideo
 
 @main struct CatFixtures {
     static func check(_ ok: Bool, _ name: String) {
-        guard ok else { fatalError(name) }
+        guard ok else { print("FAIL", name); exit(1) }
         print("PASS", name)
     }
 
@@ -23,7 +25,7 @@ import AppKit
         return rep.cgImage!
     }
 
-    static func main() throws {
+    static func main() {
         let left = CGRect(x: 50, y: 30, width: 36, height: 36)
         let right = left.offsetBy(dx: 300, dy: 0)
         func locate(_ boxes: [CGRect]) -> CatPair {
@@ -36,7 +38,7 @@ import AppKit
         check(locate([left,right.offsetBy(dx: 0, dy: 40)]) == .rejected, "unrelated lines")
         check(locate([left,right.insetBy(dx: 6, dy: 6)]) == .rejected, "different scales")
         check(locate([left.offsetBy(dx: -49, dy: 0),right]) == .rejected, "clipped margin")
-        guard case .crop(let rect) = locate([right,left]) else { fatalError("valid geometry") }
+        guard case .crop(let rect) = locate([right,left]) else { print("FAIL valid geometry"); exit(1) }
         check(rect.minX > left.maxX && rect.maxX < right.minX, "exclude both cats")
         func line(_ text: String, _ confidence: Float = 1, x: CGFloat = 0.04) -> Observation {
             Observation(text: text, confidence: confidence,
@@ -63,16 +65,77 @@ import AppKit
         gate = MarkerGate()
         check(feed(ok) == nil && feed(ok) == nil && gate.ready, "fresh baseline after reset")
 
-        // Synthetic bitmap checks exercise actual glyph rendering and Vision.
-        for lines in [["Other tab"], ["🐱 Hello"], ["Hello 🐱"], ["🐱", "Other text 🐱"],
+        let negatives = [["Other tab"], ["🐱 Hello"], ["Hello 🐱"], ["🐱", "Other text 🐱"],
                       ["🐱 Hello 🐱","🐱 Other 🐱"], ["🐱 Hello 🐱","🐱"],
                       ["😺 Hello 😺"], ["🐈 Hello 🐈"], ["🙂 Hello 🙂"], ["🐱 Hello 😺"],
-                      ["SKY 483729 Hello 483729 END"], ["🐱   🐱"]] {
-            if case .reply = try CatDetector.read(rendered(lines)) { fatalError("unrelated or partial pair") }
+                      ["SKY 483729 Hello 483729 END"], ["🐱   🐱"]]
+        var failures = 0
+        func probe(_ name: String, _ body: () throws -> Bool) {
+            do {
+                if try body() { print("PASS", name); return }
+                print("FAIL", name, "unexpected detection result")
+            } catch {
+                let detail = error as NSError
+                print("ERROR", name, detail.domain, detail.code, detail.localizedDescription, error)
+            }
+            failures += 1
         }
-        for dark in [false,true] {
-            let frame = try CatDetector.read(rendered(["Unrelated heading","🐱 Hello there 🐱","Other tab"],dark: dark))
-            check(frame == .reply("Hello there"), "only bounded text on plain background")
+        func positive(_ dark: Bool) -> CGImage {
+            rendered(["Unrelated heading","🐱 Hello there 🐱","Other tab"], dark: dark)
         }
+        for dark in [false, true] {
+            probe("glyph location dark=\(dark)") {
+                if case .crop = try CatDetector.locate(in: positive(dark)) { return true }
+                return false
+            }
+        }
+        if CommandLine.arguments.dropFirst().first == "core" {
+            print("SKIP Vision OCR by explicit core selection")
+            exit(failures == 0 ? 0 : 1)
+        }
+
+        // The fast Vision control has reported -6662 for this format. Compare a
+        // plain allocation with an IOSurface-backed one, without capturing anything.
+        for surface in [false, true] {
+            var buffer: CVPixelBuffer?
+            let attributes: [String: Any] = surface
+                ? [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] : [:]
+            let result = CVPixelBufferCreate(nil, 1024, 320,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, attributes as CFDictionary, &buffer)
+            print("Diagnostic 420f 1024x320 IOSurface=\(surface) CVReturn=\(result)")
+        }
+
+        // Isolate Vision from glyph matching and cropping. Never substitute fast OCR in production.
+        for level in [VNRequestTextRecognitionLevel.accurate, .fast] {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = level
+            request.recognitionLanguages = ["en-US"]
+            request.usesLanguageCorrection = false
+            let image = rendered(["Hello there"])
+            do {
+                try VNImageRequestHandler(cgImage: image).perform([request])
+                let matched = request.results?.contains { $0.topCandidates(1).first?.string == "Hello there" } == true
+                print("Vision control", level == .accurate ? "accurate" : "fast", "matched:", matched)
+                if level == .accurate && !matched { failures += 1 }
+            } catch {
+                let detail = error as NSError
+                print("Vision control", level == .accurate ? "accurate" : "fast",
+                      image.width, image.height, detail.domain, detail.code, detail.localizedDescription, error)
+                if level == .accurate { failures += 1 }
+            }
+        }
+        for (index, lines) in negatives.enumerated() {
+            probe("negative \(index + 1) \(lines)") {
+                if case .reply = try CatDetector.read(rendered(lines)) { return false }
+                return true
+            }
+        }
+        for dark in [false, true] {
+            probe("bounded OCR dark=\(dark)") {
+                try CatDetector.read(positive(dark)) == .reply("Hello there")
+            }
+        }
+        print("Required failures:", failures)
+        if failures != 0 { exit(1) }
     }
 }

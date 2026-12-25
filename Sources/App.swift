@@ -8,6 +8,7 @@ struct ReplyReaderCatApp: App {
     var body: some Scene {
         Window("Reply Reader Cat", id: "reader") {
             Controls(model: monitor)
+                .background(ReaderAnchor(monitor: monitor))
                 .onAppear { monitor.appear() }
                 .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in
                     monitor.refreshVoices()
@@ -21,6 +22,22 @@ struct ReplyReaderCatApp: App {
                 }
         }
         .windowResizability(.contentSize)
+    }
+}
+
+// Follow the actual SwiftUI controls even when another window is key.
+// Reading view.window during polling also handles attachment after onAppear.
+private struct ReaderAnchor: NSViewRepresentable {
+    let monitor: Monitor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        monitor.readerView = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        monitor.readerView = view
     }
 }
 
@@ -66,7 +83,7 @@ struct Controls: View {
             }.pickerStyle(.segmented).disabled(model.busy || model.native)
             if model.marked {
                 Picker("Search display", selection: $model.displayIndex) {
-                    Text("Choose one…").tag(-1)
+                    Text("Automatic · reader display").tag(-1)
                     ForEach(Array(NSScreen.screens.enumerated()), id: \.offset) { index, screen in
                         Text("\(index + 1) · \(screen.localizedName)").tag(index)
                     }
@@ -94,6 +111,14 @@ struct Controls: View {
                 }
                 Text("Reads any new text here, including other tabs and private notifications. No marker check.")
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.busy && !model.native {
+                Text("Preview checks the voice only. Start reads new replies aloud after a silent baseline.")
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.waitingForAccess {
+                Text("This copy: " + Bundle.main.bundleURL.path)
+                    .textSelection(.enabled).font(.caption).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             HStack {
@@ -211,6 +236,7 @@ struct Controls: View {
     }
 
     @Published private var startup = Startup()
+    @Published private(set) var waitingForAccess = false
     private var startupTask: Task<Void, Never>?
     var busy: Bool { running || startup.pending }
 
@@ -233,32 +259,38 @@ struct Controls: View {
 
     private func checkStartup() {
         guard startup.pending, !running else { return }
-        if readerWindow == nil { readerWindow = NSApp.keyWindow ?? NSApp.mainWindow }
         let screens = NSScreen.screens
-        if displayIndex < 0, let window = readerWindow {
-            let preferred = window.screen.flatMap { screens.firstIndex(of: $0) }
-            displayIndex = Startup.preferredDisplay(count: screens.count, windowIndex: preferred) ?? -1
-        }
-        let step = startup.advance(marked: marked, window: readerWindow != nil || screens.isEmpty,
-                                   selected: displayIndex, count: screens.count,
+        // The anchor can attach before window.screen settles. Keep automatic
+        // selection provisional while awaiting consent, then pin it for this run.
+        let window = readerWindow
+        let preferred = window?.screen.flatMap { screens.firstIndex(of: $0) }
+        let selected = Startup.preferredDisplay(count: screens.count, windowIndex: preferred,
+                                                selection: displayIndex)
+        let step = startup.advance(marked: marked, window: window != nil,
+                                   selected: selected, count: screens.count,
                                    voice: native || !voices.isEmpty, authorized: CGPreflightScreenCaptureAccess())
+        let waiting = step == .requestAccess || step == .waitForAccess
+        if waitingForAccess != waiting { waitingForAccess = waiting }
         switch step {
         case .idle: break
         case .waitForWindow:
-            status = "Waiting for the reader window. Bring it to the front."
+            status = "Connecting to the reader window…"
+        case .windowUnavailable:
+            status = "Reader window unavailable. Click Start to retry. No capture started."
         case .noDisplay:
             displayIndex = -1
             status = "No usable display. Connect a display, then click Start."
         case .noVoice:
             status = "No English voice available. Choose a speech option, then click Start."
         case .requestAccess:
-            status = "Allow Screen Recording to monitor the selected display."
+            status = "Allow Screen Recording for this copy only. Monitoring starts automatically once allowed."
             CGRequestScreenCaptureAccess()
         case .waitForAccess:
-            let note = "Waiting for Screen Recording. Allow Reply Reader Cat in System Settings → Privacy & Security → Screen & System Audio Recording. Reopen if required. Stop cancels waiting."
+            let note = "Waiting for Screen Recording. Check Privacy & Security → Screen & System Audio Recording. An enabled older copy may differ. Reopen this exact app if required. Stop cancels waiting."
             if status != note { status = note }
         case .start(let index):
-            guard index == displayIndex, marked else { stop(); return }
+            guard marked, index == selected else { stop(); return }
+            displayIndex = index
             beginReading()
         }
     }
@@ -280,7 +312,8 @@ struct Controls: View {
     private let session = Session()
     private var controls: NSWindow?
     private var overlays: [Shade] = []
-    private weak var readerWindow: NSWindow?
+    fileprivate weak var readerView: NSView?
+    private var readerWindow: NSWindow? { readerView?.window }
 
     private var displays: [CGRect] {
         guard let primary = NSScreen.screens.first else { return [] }
@@ -299,7 +332,8 @@ struct Controls: View {
 
     func choose() {
         stopPreview()
-        controls = NSApp.keyWindow
+        guard let readerWindow else { status = "Reader window unavailable."; return }
+        controls = readerWindow
         controls?.orderOut(nil)
         overlays = NSScreen.screens.map { screen in
             let shade = Shade(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -341,6 +375,7 @@ struct Controls: View {
 
     func stop() {
         startup.stop()
+        waitingForAccess = false
         startupTask?.cancel()
         startupTask = nil
         stopPreview()
@@ -352,7 +387,6 @@ struct Controls: View {
 
     func start() {
         guard !busy else { return }
-        readerWindow = NSApp.keyWindow ?? NSApp.mainWindow
         if marked {
             startup.retry()
             awaitAccess()
