@@ -10,5 +10,5 @@
 <key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>15.2</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSScreenCaptureUsageDescription</key><string>Recognize text locally across one selected display in marked mode, or inside a chosen rectangle in region mode.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Scan the selected display or region locally to read confirmed cat-marked replies aloud using macOS system speech.</string>
 </dict></plist>

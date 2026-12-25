@@ -45,11 +45,24 @@ import CoreVideo
                 box: CGRect(x: x, y: 0.19, width: 1-2*x, height: 0.62), aspect: 6)
         }
         let ok = MarkerFrame.classify([line("Hello there")])
-        check(ok == .reply("Hello there"), "single payload")
+        func payload(_ frame: MarkerFrame) -> String? {
+            guard case let .reply(line) = frame else { return nil }
+            return line.text
+        }
+        check(payload(ok) == "Hello there", "single payload")
+        for n in [79, 80, 81, 119, 120, 121] {
+            let text = String(repeating: "a", count: n - 1) + "."
+            let frame = MarkerFrame.classify([line(text, x: 0.005)])
+            check(n <= 120 ? payload(frame) == text : frame == .rejected, "raw length \(n)")
+        }
+        let long = String(repeating: "a", count: 119)
+        check(MarkerFrame.classify([line(long + "  ")]) == .rejected, "limit before trimming")
+        check(MarkerFrame.classify([line(long, 0.84)]) == .rejected, "long low confidence")
+        check(MarkerFrame.classify([line(long), line("second")]) == .rejected, "split long line")
         check(MarkerFrame.classify([]) == .rejected, "empty pair")
         check(MarkerFrame.classify([line("Hello"),line("Other",0.3)]) == .rejected, "extra text")
         check(MarkerFrame.classify([line("Unrelated",x: 0.29)]) == .rejected, "wide empty margins")
-        for text in ["hello 🐱", "😸", "🐈 hello", "a\nb", "...", String(repeating: "x",count: 81)] {
+        for text in ["hello 🐱", "😸", "🐈 hello", "a\nb", "...", String(repeating: "x",count: 121)] {
             check(MarkerFrame.classify([line(text)]) == .rejected, "malformed payload")
         }
         check(MarkerFrame.classify([line("Hello",0.84)]) == .rejected, "low confidence")
@@ -64,6 +77,24 @@ import CoreVideo
         check(feed(ok) == nil && feed(ok) == nil, "return suppressed")
         gate = MarkerGate()
         check(feed(ok) == nil && feed(ok) == nil && gate.ready, "fresh baseline after reset")
+
+        check(feed(.absent) == nil && feed(ok) == nil && feed(ok) == nil, "baseline remains suppressed")
+        for i in 1...511 {
+            let fresh = MarkerFrame.classify([line("Message \(i)")])
+            precondition(feed(fresh) == nil && feed(fresh) != nil)
+        }
+        let overflow = MarkerFrame.classify([line("Overflow")])
+        check(feed(overflow) == nil && feed(overflow) == nil && feed(ok) == nil && feed(ok) == nil,
+              "512 keys including baseline, no eviction or replay")
+        let image = rendered(["Fixture"])
+        if case .failure(TemporaryReadFailure.emptyCapture) = captureResult(nil, nil) {
+            check(true, "empty callback handled")
+        } else { check(false, "empty callback") }
+        let denied = NSError(domain: "capture", code: 1)
+        if case .failure(let error) = captureResult(image, denied) {
+            check(error as NSError == denied, "capture error takes precedence")
+        } else { check(false, "capture error") }
+        check((try? captureResult(image, nil).get()) != nil, "valid callback")
 
         let negatives = [["Other tab"], ["🐱 Hello"], ["Hello 🐱"], ["🐱", "Other text 🐱"],
                       ["🐱 Hello 🐱","🐱 Other 🐱"], ["🐱 Hello 🐱","🐱"],
@@ -88,6 +119,9 @@ import CoreVideo
                 if case .crop = try CatDetector.locate(in: positive(dark)) { return true }
                 return false
             }
+        }
+        probe("two rendered pairs block before OCR") {
+            try CatDetector.locate(in: rendered(["🐱 Hello 🐱", "🐱 Other 🐱"])) == .rejected
         }
         if CommandLine.arguments.dropFirst().first == "core" {
             print("SKIP Vision OCR by explicit core selection")
@@ -132,7 +166,7 @@ import CoreVideo
         }
         for dark in [false, true] {
             probe("bounded OCR dark=\(dark)") {
-                try CatDetector.read(positive(dark)) == .reply("Hello there")
+                try payload(CatDetector.read(positive(dark))) == "Hello there"
             }
         }
         print("Required failures:", failures)

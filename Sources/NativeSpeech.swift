@@ -17,18 +17,20 @@ import AppKit
         view.isAutomaticDataDetectionEnabled = false
     }
 
-    func speak(_ reply: AcceptedMarkerReply) {
+    func speak(_ reply: AcceptedMarkerReply) -> Submission {
         cancel()
-        guard !Task.isCancelled, !reply.text.isEmpty else { return }
+        guard !Task.isCancelled, !reply.text.isEmpty else { return .aborted }
         view.string = reply.text
         let range = NSRange(location: 0, length: view.string.utf16.count)
         view.setSelectedRange(range)
         guard view.string == reply.text, view.selectedRange() == range else {
             view.string = ""
-            return
+            return .selectionFailed
         }
+        guard !Task.isCancelled else { view.string = ""; return .aborted }
         submitted = true
         view.startSpeaking(nil)
+        return .dispatched
     }
 
     func cancel() {

@@ -1,7 +1,7 @@
 // Pure launch policy. No AppKit, capture APIs, audio or persistence.
 struct Startup {
     enum Step: Equatable {
-        case idle, waitForWindow, windowUnavailable, noDisplay, noVoice, requestAccess, waitForAccess, start(Int)
+        case idle, waitForWindow, windowUnavailable, noDisplay, requestAccess, waitForAccess, start(Int)
     }
     private var missingWindowPolls = 0
     private var appeared = false
@@ -33,10 +33,10 @@ struct Startup {
         return 0
     }
 
-    mutating func advance(marked: Bool, window: Bool, selected: Int?, count: Int,
-                          voice: Bool, authorized: Bool) -> Step {
+    mutating func advance(regional: Bool, window: Bool, selected: Int?, count: Int,
+                          authorized: Bool) -> Step {
         guard pending else { return .idle }
-        guard marked else { stop(); return .idle }
+        guard !regional else { stop(); return .idle }
         guard count > 0 else { stop(); return .noDisplay }
         guard window else {
             missingWindowPolls += 1
@@ -49,7 +49,6 @@ struct Startup {
             stop()
             return .noDisplay
         }
-        guard voice else { stop(); return .noVoice }
         guard authorized else {
             if requested { return .waitForAccess }
             requested = true

@@ -216,7 +216,7 @@ enum CatDetector {
         case .crop(let rect):
             try Task.checkCancellation()
             guard let strip = image.cropping(to: rect) else { return .rejected }
-            return MarkerFrame.classify(try OCR.observations(in: strip, marked: true))
+            return MarkerFrame.classify(try OCR.observations(in: strip))
         }
     }
 }

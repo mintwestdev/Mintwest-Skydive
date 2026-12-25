@@ -5,10 +5,10 @@
             print("PASS", name)
         }
         var policy = Startup()
-        func poll(_ allowed: Bool, marked: Bool = true, window: Bool = true,
-                  index: Int? = 1, count: Int = 2, voice: Bool = true) -> Startup.Step {
-            policy.advance(marked: marked, window: window, selected: index, count: count,
-                           voice: voice, authorized: allowed)
+        func poll(_ allowed: Bool, regional: Bool = false, window: Bool = true,
+                  index: Int? = 1, count: Int = 2) -> Startup.Step {
+            policy.advance(regional: regional, window: window, selected: index, count: count,
+                           authorized: allowed)
         }
         check(Startup.preferredDisplay(count: 2, windowIndex: 1) == 1, "reader display preferred")
         check(Startup.preferredDisplay(count: 1, windowIndex: 2) == 0, "primary fallback")
@@ -21,8 +21,8 @@
         var moving = Startup()
         moving.appear()
         func onDisplay(_ window: Int?, authorized: Bool) -> Startup.Step {
-            moving.advance(marked: true, window: true, selected: screen(window), count: 2,
-                           voice: true, authorized: authorized)
+            moving.advance(regional: false, window: true, selected: screen(window), count: 2,
+                           authorized: authorized)
         }
         check(onDisplay(nil, authorized: false) == .requestAccess &&
               onDisplay(1, authorized: true) == .start(1), "resolve display at grant")
@@ -43,9 +43,7 @@
         policy.retry()
         check(poll(true, count: 1) == .noDisplay, "stale index")
         policy.retry()
-        check(poll(false, voice: false) == .noVoice, "no voice before permission request")
-        policy.retry()
-        check(poll(true, marked: false) == .idle, "never auto-start unrestricted region")
+        check(poll(true, regional: true) == .idle && !policy.pending, "region needs manual Start")
         policy.retry()
         check(poll(true, window: false, count: 0) == .noDisplay, "no display before window")
         policy.retry()
