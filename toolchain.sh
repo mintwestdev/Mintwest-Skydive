@@ -1,15 +1,23 @@
 # Sourced from the project root by build.sh and test.sh (macOS Bash 3.2).
+if [[ "$(uname -s)" != Darwin ]]; then
+    echo "Reply Reader Cat requires macOS and Apple developer tools." >&2
+    exit 1
+fi
+if ! compiler=$(xcrun --find swiftc); then
+    echo "Cannot locate swiftc. Check the active Apple developer tools with xcode-select -p." >&2
+    exit 1
+fi
 root="${READER_BUILD_ROOT:-}"
 if [[ -z "$root" ]]; then
     root=$(getconf DARWIN_USER_TEMP_DIR)
     root="${root%/}/ReplyReaderBuilds"
 fi
 [[ "$root" = /* ]] || { echo "READER_BUILD_ROOT must be absolute" >&2; exit 1; }
-mkdir -p "$root"
+mkdir -p "$root" || { echo "Choose a writable local READER_BUILD_ROOT." >&2; exit 1; }
 work=$(mktemp -d "$root/run.XXXXXXXX")
 mkdir "$work/tmp" "$work/modules"
 export TMPDIR="$work/tmp/"
-compiler=$(xcrun --find swiftc)
+echo "Compiler: $compiler"
 "$compiler" --version
 flags=(-swift-version 5 -target "$(uname -m)-apple-macosx15.2" -module-cache-path "$work/modules")
 printf '%s\n' 'import AppKit' 'import Vision' 'import ScreenCaptureKit' > "$work/probe.swift"
